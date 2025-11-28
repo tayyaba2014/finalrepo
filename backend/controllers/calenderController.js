@@ -79,13 +79,38 @@ export const addCalenderEvent = async (req, res) => {
 
 export const getCalenderEvents = async (req, res) => {
   try {
+    // Step 0: Load cities
+    const [cities] = await pool.query(
+      `SELECT id, cityName FROM tbl_cities WHERE status='Y'`
+    );
+
+    const citiesMap = {};
+    cities.forEach((c) => {
+      citiesMap[c.id] = c.cityName;
+    });
+
+    // ⭐ NEW STEP: Load vehicle auction statuses
+    const [bidStatusRows] = await pool.query(`
+      SELECT vehicleId, auctionStatus FROM tbl_bid
+    `);
+
+    // Map vehicleId → auctionStatus
+    const bidStatusMap = {};
+    bidStatusRows.forEach((b) => {
+      bidStatusMap[b.vehicleId] = b.auctionStatus;
+    });
+
+    // Step 1: Load calendar
     const [rows] = await pool.query(
       `SELECT
         t.date,
         t.day,
-        JSON_ARRAYAGG(t.location) AS location
+        JSON_ARRAYAGG(JSON_OBJECT(
+          'location', t.location,
+          'vehicleId', t.vehicleId
+        )) AS location
       FROM (
-        SELECT DISTINCT date, day, JSON_UNQUOTE(location) AS location
+        SELECT DISTINCT date, day, JSON_UNQUOTE(location) AS location, vehicleId
         FROM tbl_calender
         WHERE status = 'Y'
           AND date >= CURDATE()
@@ -93,37 +118,46 @@ export const getCalenderEvents = async (req, res) => {
       GROUP BY t.date, t.day`
     );
 
-    if (!rows || rows.length === 0) {
-      return;
-    }
+    if (!rows || rows.length === 0) return res.status(200).json([]);
 
-    const normalizeAndDedupe = (arrLike) => {
-      // turn the DB value into an array safely
-      let arr = arrLike;
-      if (typeof arrLike === "string") {
-        try {
-          arr = JSON.parse(arrLike); 
-        } catch {
-          arr = [arrLike];
-        }
-      }
-      if (!Array.isArray(arr)) arr = arr == null ? [] : [String(arr)];
-
+    // Deduper
+    const normalizeAndDedupe = (arr) => {
       const seen = new Set();
       const out = [];
-      for (const val of arr) {
-        if (val == null) continue;
-        const s = String(val).trim();
-        if (!s) continue;
-        const key = s.toLowerCase();
-        if (!seen.has(key)) {
-          seen.add(key);
-          out.push(s); // keep original casing of first occurrence
+
+      for (let obj of arr) {
+        const loc = obj.location;
+        const vehicleId = obj.vehicleId;
+
+        if (!loc) continue;
+
+        let locName = loc;
+
+        // Convert numeric locations using city map
+        if (/^\d+$/.test(locName)) {
+          const key = parseInt(locName, 10);
+          if (citiesMap[key]) {
+            locName = citiesMap[key];
+          }
+        }
+
+        const uniqueKey = `${locName.toLowerCase()}-${vehicleId}`;
+
+        if (!seen.has(uniqueKey)) {
+          seen.add(uniqueKey);
+
+          out.push({
+            location: locName,
+            vehicleId,
+            auctionStatus: bidStatusMap[vehicleId] || null, // ⭐ Add auctionStatus
+          });
         }
       }
+
       return out;
     };
 
+    // Step 3: Map results
     const result = rows.map(({ date, day, location }) => ({
       date,
       day,
@@ -213,6 +247,87 @@ export const deleteCalenderEvent = async (req, res) => {
     });
   } catch (error) {
     console.error(" Error deleting calendar event:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error",
+      error: process.env.NODE_ENV === "development" ? error.message : undefined,
+    });
+  }
+};
+
+export const getSimilarVehicles = async (req, res) => {
+  try {
+    // const { vehicleId } = req.query;
+    const vehicleId = req.params.vehicleId;
+
+    if (!vehicleId) {
+      return res
+        .status(400)
+        .json({ success: false, message: "vehicleId is required" });
+    }
+
+    // Step 1: Get selected vehicle
+    const [[selectedVehicle]] = await pool.query(
+      `SELECT make, model, bodyStyle FROM tbl_vehicles WHERE id = ? AND vehicleStatus = 'N'`,
+      [vehicleId]
+    );
+
+    if (!selectedVehicle) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Vehicle not found" });
+    }
+
+    const { make, model, bodyStyle } = selectedVehicle;
+
+    // Step 2: Get similar vehicles (exclude selected vehicle)
+    const [vehicles] = await pool.query(
+      `SELECT
+        id, lot_number, year, make, model, series, bodyStyle, color, mileage, currentBid, buyNowPrice, vehicleStatus, image
+      FROM tbl_vehicles
+      WHERE vehicleStatus = 'N'
+        AND id != ?
+        AND (make = ? OR model = ? OR bodyStyle = ?)
+      LIMIT 10`, // Optional: limit for recommendations
+      [vehicleId, make, model, bodyStyle]
+    );
+
+    // Step 3: Format images
+    const formattedVehicles = vehicles.map((v) => {
+      let images = [];
+      try {
+        if (v.image) {
+          const parsed = JSON.parse(v.image);
+          if (Array.isArray(parsed)) {
+            images = parsed.map((img) =>
+              getPhotoUrl(img, { width: 400, crop: "thumb", quality: "auto" })
+            );
+          }
+        }
+      } catch {
+        images = [];
+      }
+
+      return {
+        id: v.id,
+        lot_number: v.lot_number,
+        year: v.year,
+        make: v.make,
+        model: v.model,
+        series: v.series,
+        bodyStyle: v.bodyStyle,
+        color: v.color,
+        mileage: v.mileage,
+        currentBid: v.currentBid,
+        buyNowPrice: v.buyNowPrice,
+        vehicleStatus: v.vehicleStatus,
+        images,
+      };
+    });
+
+    return res.status(200).json(formattedVehicles);
+  } catch (error) {
+    console.error("Error fetching similar vehicles:", error);
     return res.status(500).json({
       success: false,
       message: "Internal server error",

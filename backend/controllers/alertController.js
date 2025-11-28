@@ -1,87 +1,149 @@
-import express from  'express';
-import pool from '../config/db.js';
-import nodemailer from 'nodemailer';
-
-
+import express from "express";
+import pool from "../config/db.js";
+import nodemailer from "nodemailer";
 
 export const createAlert = async (req, res) => {
-    try {
-        const { userId,
-            vehicleType,
-            make,
-            model,
-            minPrice,
-            maxPrice,
-            minYear,
-            maxYear,
-            fuelType,
-            transmissionType,
-            colorPreference } = req.body;
+  try {
+    const {
+      userId,
+      vehicleType,
+      make,
+      model,
+      minPrice,
+      maxPrice,
+      minYear,
+      maxYear,
+      fuelType,
+      transmissionType,
+      colorPreference,
+    } = req.body;
 
-            if(!userId || !vehicleType || !make || !model || !minPrice || !maxPrice || !minYear || !maxYear || !fuelType || !transmissionType || !colorPreference) {
-                return res.status(400).json({ message: "All fields are required" });
-            }
+    if (
+      !userId ||
+      !vehicleType ||
+      !make ||
+      !model ||
+      !minPrice ||
+      !maxPrice ||
+      !minYear ||
+      !maxYear ||
+      !fuelType ||
+      !transmissionType ||
+      !colorPreference
+    ) {
+      return res.status(400).json({ message: "All fields are required" });
+    }
 
-            const [create] = await pool.query(`insert into tbl_vehicle_requests (userId, vehicleType, make, model, minPrice, maxPrice, minYear, maxYear, fuelType, transmissionType, colorPreference) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [userId, vehicleType, make, model, minPrice, maxPrice, minYear, maxYear, fuelType, transmissionType, colorPreference]
-            );
+    const [create] = await pool.query(
+      `insert into tbl_vehicle_requests (userId, vehicleType, make, model, minPrice, maxPrice, minYear, maxYear, fuelType, transmissionType, colorPreference) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        userId,
+        vehicleType,
+        make,
+        model,
+        minPrice,
+        maxPrice,
+        minYear,
+        maxYear,
+        fuelType,
+        transmissionType,
+        colorPreference,
+      ]
+    );
 
-            const id = create.insertId;
+    const id = create.insertId;
 
-            const [alert] = await pool.query(`select vr.*, u.name, u.email
+    const [alert] = await pool.query(
+      `select vr.*, u.name, u.email
             from tbl_vehicle_requests vr
             join tbl_users u on 
-            vr.userId = u.id WHERE vr.id = ?`, [id]);
-            res.status(201).json({message: "Alert created successfully",
-                ...alert[0]
-             });
-            
+            vr.userId = u.id WHERE vr.id = ?`,
+      [id]
+    );
+    res
+      .status(201)
+      .json({ message: "Alert created successfully", ...alert[0] });
+  } catch (error) {
+    console.error("Error creating alert:", error);
+    res.status(500).json({ message: "Internal server error" });
+  }
+};
 
-    } catch (error) {
-        console.error("Error creating alert:", error);
-        res.status(500).json({ message: "Internal server error" });
-        
-    }
-}
+export const getBidSummary = async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `
+      SELECT
+        b.id AS bidId,
+ 
+        -- 1. Bid lagane wala customer
+        u1.name AS bidderName,
+ 
+        -- 2. Gari ka owner (seller/admin)
+        u2.name AS sellerName,
+ 
+        -- 3. Gari ka name
+        CONCAT(v.make, ' ', v.model, ' ', v.series) AS vehicleName
+ 
+      FROM tbl_bid b
+ 
+      LEFT JOIN tbl_users u1 ON u1.id = b.userId        -- Customer (bidder)
+      LEFT JOIN tbl_vehicles v ON v.id = b.vehicleId    -- Vehicle
+      LEFT JOIN tbl_users u2 ON u2.id = v.userId        -- Vehicle Owner (seller/admin)
+ 
+      WHERE b.status = 'Y'
+      ORDER BY b.id DESC
+      `
+    );
 
-
-
-
-
+    return res.status(200).json(rows);
+  } catch (error) {
+    console.error("Error fetching bid summary:", error);
+    return res.status(500).json({
+      status: 500,
+      message: "Internal server error",
+    });
+  }
+};
 
 export const sendAlert = async (req, res) => {
   try {
     const { requestId } = req.body;
-    console.log('Request ID:', requestId);
-    
+    console.log("Request ID:", requestId);
+
     // Step 1: Verify environment variables are loaded
     if (!process.env.MAIL_USER || !process.env.MAIL_PASS) {
-      throw new Error('Email credentials not configured in environment variables');
+      throw new Error(
+        "Email credentials not configured in environment variables"
+      );
     }
 
     // Step 2: Fetch request + user email
-    const [requestData] = await pool.query(`
+    const [requestData] = await pool.query(
+      `
       SELECT vr.*, u.name, u.email 
       FROM tbl_vehicle_requests vr 
       JOIN tbl_users u ON u.id = vr.userId 
       WHERE vr.id = ?
-    `, [requestId]);
+    `,
+      [requestId]
+    );
 
     if (requestData.length === 0) {
-      return res.status(404).json({ message: 'Vehicle request not found.' });
+      return res.status(404).json({ message: "Vehicle request not found." });
     }
 
     const request = requestData[0];
 
     const baseConditions = [
-      'vehicleType = ?',
-      'make = ?',
-      'model = ?',
-      'year BETWEEN ? AND ?',
-      'buyNowPrice BETWEEN ? AND ?',
-      'color = ?'
+      "vehicleType = ?",
+      "make = ?",
+      "model = ?",
+      "year BETWEEN ? AND ?",
+      "buyNowPrice BETWEEN ? AND ?",
+      "color = ?",
     ];
-    
+
     const queryParams = [
       request.vehicleType,
       request.make,
@@ -90,59 +152,57 @@ export const sendAlert = async (req, res) => {
       request.maxYear,
       request.minPrice,
       request.maxPrice,
-      request.colorPreference
+      request.colorPreference,
     ];
-    
+
     if (request.fuelType) {
-      baseConditions.push('fuelType = ?');
+      baseConditions.push("fuelType = ?");
       queryParams.push(request.fuelType);
     }
-    
+
     const sql = `
       SELECT * FROM tbl_vehicles
-      WHERE ${baseConditions.join(' AND ')}
+      WHERE ${baseConditions.join(" AND ")}
       ORDER BY 
         CASE WHEN userId = ? THEN 0 ELSE 1 END,
         buyNowPrice ASC
     `;
-    
+
     queryParams.push(request.userId);
-    
+
     const [matchedVehicles] = await pool.query(sql, queryParams);
-    
-    
+
     if (matchedVehicles.length === 0) {
-      return res.status(200).json({ message: 'No matching vehicles found.' });
+      return res.status(200).json({ message: "No matching vehicles found." });
     }
 
     // Step 4: Configure email transporter with secure options
     const transporter = nodemailer.createTransport({
-      service: 'gmail',
-      host: 'smtp.gmail.com',
+      service: "gmail",
+      host: "smtp.gmail.com",
       port: 587,
       secure: false, // true for 465, false for other ports
       auth: {
         user: process.env.MAIL_USER,
-        pass: process.env.MAIL_PASS
+        pass: process.env.MAIL_PASS,
       },
       tls: {
-        rejectUnauthorized: false // Only for development/testing
-      }
+        rejectUnauthorized: false, // Only for development/testing
+      },
     });
 
     // Step 5: Verify connection configuration
-await new Promise((resolve, reject) => {
-  transporter.verify((error, success) => {
-    if (error) {
-      console.error('SMTP connection error:', error);
-      return reject(new Error('Failed to verify SMTP configuration'));
-    } else {
-      console.log('Server is ready to take our messages');
-      resolve(success);
-    }
-  });
-});
-
+    await new Promise((resolve, reject) => {
+      transporter.verify((error, success) => {
+        if (error) {
+          console.error("SMTP connection error:", error);
+          return reject(new Error("Failed to verify SMTP configuration"));
+        } else {
+          console.log("Server is ready to take our messages");
+          resolve(success);
+        }
+      });
+    });
 
     // Step 6: Prepare email content
     const mailOptions = {
@@ -153,17 +213,33 @@ await new Promise((resolve, reject) => {
         <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto;">
           <h2 style="color: #0066cc;">Vehicle Match Alert!</h2>
           <p>Hi ${request.name},</p>
-          <p>We found ${matchedVehicles.length} vehicle(s) matching your preferences:</p>
+          <p>We found ${
+            matchedVehicles.length
+          } vehicle(s) matching your preferences:</p>
           
           <div style="background: #f5f5f5; padding: 15px; border-radius: 5px; margin: 20px 0;">
             <h3 style="margin-top: 0;">Your Request Details:</h3>
             <ul style="list-style: none; padding: 0;">
               <li><strong>Type:</strong> ${request.vehicleType}</li>
-              <li><strong>Make/Model:</strong> ${request.make} ${request.model}</li>
-              <li><strong>Year Range:</strong> ${request.minYear} - ${request.maxYear}</li>
-              <li><strong>Price Range:</strong> $${request.minPrice} - $${request.maxPrice}</li>
-              ${request.fuelType ? `<li><strong>Fuel Type:</strong> ${request.fuelType}</li>` : ''}
-              ${request.transmissionType ? `<li><strong>Transmission:</strong> ${request.transmissionType}</li>` : ''}
+              <li><strong>Make/Model:</strong> ${request.make} ${
+        request.model
+      }</li>
+              <li><strong>Year Range:</strong> ${request.minYear} - ${
+        request.maxYear
+      }</li>
+              <li><strong>Price Range:</strong> $${request.minPrice} - $${
+        request.maxPrice
+      }</li>
+              ${
+                request.fuelType
+                  ? `<li><strong>Fuel Type:</strong> ${request.fuelType}</li>`
+                  : ""
+              }
+              ${
+                request.transmissionType
+                  ? `<li><strong>Transmission:</strong> ${request.transmissionType}</li>`
+                  : ""
+              }
             </ul>
           </div>
 
@@ -179,43 +255,39 @@ await new Promise((resolve, reject) => {
             This is an automated message. Please do not reply directly to this email.
           </p>
         </div>
-      `
+      `,
     };
 
     // Step 7: Send email
     const info = await transporter.sendMail(mailOptions);
-    console.log('Message sent: %s', info.messageId);
+    console.log("Message sent: %s", info.messageId);
 
-    res.status(200).json({ 
+    res.status(200).json({
       success: true,
-      message: 'Alert email sent successfully.',
+      message: "Alert email sent successfully.",
       details: {
         email: request.email,
-        vehiclesFound: matchedVehicles.length
-      }
+        vehiclesFound: matchedVehicles.length,
+      },
     });
-
   } catch (error) {
-    console.error('sendAlert error:', error);
-    res.status(500).json({ 
+    console.error("sendAlert error:", error);
+    res.status(500).json({
       success: false,
-      message: 'Failed to send alert email.',
-      error: error.message
+      message: "Failed to send alert email.",
+      error: error.message,
     });
   }
 };
-
-
-
 
 export const getAlerts = async (req, res) => {
   try {
     const {
       page = 1,
       limit = 10,
-      search = '',
-      sortField = 'createdAt',
-      sortOrder = 'DESC'
+      search = "",
+      sortField = "createdAt",
+      sortOrder = "DESC",
     } = req.query;
 
     // Parse pagination
@@ -251,10 +323,17 @@ export const getAlerts = async (req, res) => {
 
     // Sorting
     const validSortFields = [
-      'createdAt', 'vehicleType', 'make', 'model', 'minPrice', 'maxPrice'
+      "createdAt",
+      "vehicleType",
+      "make",
+      "model",
+      "minPrice",
+      "maxPrice",
     ];
-    const safeSortField = validSortFields.includes(sortField) ? sortField : 'createdAt';
-    const safeSortOrder = sortOrder.toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+    const safeSortField = validSortFields.includes(sortField)
+      ? sortField
+      : "createdAt";
+    const safeSortOrder = sortOrder.toUpperCase() === "ASC" ? "ASC" : "DESC";
 
     // Final queries
     const dataQuery = `
@@ -267,22 +346,23 @@ export const getAlerts = async (req, res) => {
     const countQuery = `SELECT COUNT(*) as total ${baseQuery}`;
 
     // Debug logs (optional)
-    console.log('SQL Query:', dataQuery);
-    console.log('Params:', params);
+    console.log("SQL Query:", dataQuery);
+    console.log("Params:", params);
 
     // Execute
     const [alerts] = await pool.query(dataQuery, params);
-    const [[totalCount]] = await pool.query(countQuery, countParams.length > 0 ? countParams : []);
+    const [[totalCount]] = await pool.query(
+      countQuery,
+      countParams.length > 0 ? countParams : []
+    );
 
     res.status(200).json(alerts);
-
   } catch (error) {
     console.error("Error fetching alerts:", error);
     res.status(500).json({
       success: false,
       message: "Internal server error",
-      error: error.message
+      error: error.message,
     });
   }
 };
-
